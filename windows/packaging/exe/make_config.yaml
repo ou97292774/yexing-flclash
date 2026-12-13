@@ -1,8 +1,8 @@
 script_template: inno_setup.iss
-app_id: 728B3532-C74B-4870-9068-BE70FE12A3E6
-app_name: FlClash
-publisher: chen08209
-publisher_url: https://github.com/chen08209/FlClash
-display_name: FlClash
-executable_name: FlClash.exe
+app_id: 9E4F7C12-8A3B-4D65-91E2-7C8F2A1B6D04
+app_name: Yexing
+publisher: Yexing
+publisher_url: https://ss.yexing.cfd/
+display_name: 夜行
+executable_name: Yexing.exe
 setup_icon_file: windows\runner\resources\app_icon.ico

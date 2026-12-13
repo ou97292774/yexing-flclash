@@ -1,0 +1,158 @@
+name: Build Yexing Windows
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yexing-windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  GO_VERSION: '1.27.1'
+
+jobs:
+  build-windows:
+    name: Build Windows (exe + zip)
+    runs-on: windows-2022
+    steps:
+      - name: Configure git for Windows and HTTPS submodules
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        run: |
+          base="$(sed -n 's/^version: *\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' pubspec.yaml)"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$base"
+          fi
+          version="${tag#v}"
+          version="${version//+/.}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $tag (version: $version)"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: yexing-windows
+          workspaces: |
+            services/helper
+            plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after installation"
+          }
+          Write-Host "Found Inno Setup at $iscc"
+
+      - name: Install Flutter dependencies
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run V2Board unit tests
+        run: flutter test test/features/v2board/v2board_models_test.dart
+
+      - name: Fetch CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: cacert-2026-09-25.pem
+          CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+        run: |
+          bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Build Windows installer (.exe) and portable (.zip)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          dart tool/package.dart windows --env stable --tag "$RELEASE_TAG" -v
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          cd dist
+          sha256sum Yexing-*.exe Yexing-*.zip > "Yexing-${VERSION}-SHA256SUMS"
+          ls -lh
+          cat "Yexing-${VERSION}-SHA256SUMS"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yexing-windows-${{ steps.meta.outputs.version }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*SHA256SUMS
+          overwrite: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 夜行 ${{ steps.meta.outputs.tag }} (Windows)
+          body: |
+            ## 夜行 Windows 专属客户端 (${{ steps.meta.outputs.tag }})
+
+            - 完整对接夜行 V2Board 1.7.5 面板 (`https://ss.yexing.cfd/`)
+            - 支持登录 / 注册 / 找回密码、自动拉取并同步订阅
+            - 账号中心：套餐 / 流量 / 到期时间 / 余额、站点公告、套餐列表一键免密跳转购买、重置订阅链接、退出登录
+            - 客户端已锁定仅使用夜行账号订阅，屏蔽外部 `clash://` 导入，保持 ASCII `FlClash/v...` User-Agent
+
+            ### 下载说明
+            - **安装版**：`Yexing-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe`
+            - **便携版**：`Yexing-${{ steps.meta.outputs.version }}-windows-amd64-portable.zip`
+          files: |
+            dist/*.exe
+            dist/*.zip
+            dist/*SHA256SUMS
+          make_latest: true

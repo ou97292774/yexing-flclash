@@ -203,32 +203,80 @@ class ProfilesAction extends _$ProfilesAction {
     }
   }
 
-  Future<void> addProfileFormFile() async {
-    final platformFile = await globalState.safeRun(picker.pickerFile);
-    if (platformFile == null) return;
-    final bytes = await platformFile.readBytes();
-    globalState.navigatorKey.currentState?.popUntil((route) => route.isFirst);
-    ref.read(currentPageLabelProvider.notifier).toProfiles();
-    final profile = await globalState.loadingRun(
-      tag: LoadingTag.profiles,
-      () => _withAgeSecretKey(
-        Profile.normal(label: platformFile.name),
-        (profile) => profile.saveFile(
-          bytes,
-          validate: (path, key) => _core.validateProfile(path, key),
-        ),
-      ),
-      title: currentAppLocalizations.addProfile,
-    );
-    if (profile != null) {
-      putProfile(profile);
+  Future<void> clearAllProfiles() async {
+    final ids = [for (final profile in ref.read(profilesProvider)) profile.id];
+    for (final id in ids) {
+      await ref.read(profilesProvider.notifier).del(id);
+      await clearEffect(id);
+    }
+    ref.read(currentProfileIdProvider.notifier).value = null;
+  }
+
+  Future<bool> syncYexingSubscription({
+    required String url,
+    required String label,
+    SubscriptionInfo? fallbackSubscriptionInfo,
+    bool silent = false,
+  }) async {
+    final existingProfiles = ref.read(profilesProvider);
+    final existing = existingProfiles.isNotEmpty
+        ? existingProfiles.firstWhere(
+            (item) => item.type == ProfileType.url,
+            orElse: () => existingProfiles.first,
+          )
+        : null;
+    for (final profile in existingProfiles) {
+      if (existing == null || profile.id != existing.id) {
+        await ref.read(profilesProvider.notifier).del(profile.id);
+        await clearEffect(profile.id);
+      }
+    }
+    final target = existing != null && existing.type == ProfileType.url
+        ? existing.copyWith(url: url, label: label, autoUpdate: true)
+        : Profile.normal(label: label, url: url);
+    if (existing != null && existing.type != ProfileType.url) {
+      await ref.read(profilesProvider.notifier).del(existing.id);
+      await clearEffect(existing.id);
+    }
+    final operation = ref
+        .read(updatingKeysProvider.notifier)
+        .start(target.updatingKey);
+    try {
+      final updated = await target.update(
+        validate: (path, key) => _core.validateProfile(path, key),
+      );
+      final info =
+          updated.subscriptionInfo != null &&
+                  updated.subscriptionInfo!.total > 0
+              ? updated.subscriptionInfo
+              : (fallbackSubscriptionInfo ?? updated.subscriptionInfo);
+      final finalProfile = target.copyWith(
+        label: label,
+        subscriptionInfo: info,
+        lastUpdateDate: updated.lastUpdateDate,
+      );
+      ref.read(profilesProvider.notifier).put(finalProfile);
+      ref.read(currentProfileIdProvider.notifier).value = finalProfile.id;
+      ref
+          .read(setupActionProvider.notifier)
+          .applyProfileDebounce(silence: silent);
+      return true;
+    } finally {
+      ref.read(updatingKeysProvider.notifier).stop(target.updatingKey, operation);
     }
   }
 
+  void _notifyExternalImportBlocked() {
+    dialogs.showBanner('已锁定仅使用夜行账号订阅，不支持导入外部配置', level: BannerLevel.warning);
+  }
+
+  Future<void> addProfileFormFile() async {
+    _notifyExternalImportBlocked();
+  }
+
   int addCustomProfile(String label) {
-    final profile = Profile.custom(label: label);
-    putProfile(profile);
-    return profile.id;
+    _notifyExternalImportBlocked();
+    return -1;
   }
 
   void touchProfile(int id) {
@@ -360,120 +408,20 @@ class ProfilesAction extends _$ProfilesAction {
     );
   }
 
-  void _showProfiles() {
-    if (globalState.navigatorKey.currentState?.canPop() ?? false) {
-      globalState.navigatorKey.currentState?.popUntil((route) => route.isFirst);
-    }
-    ref.read(currentPageLabelProvider.notifier).value = PageLabel.profiles;
-  }
-
   Future<void> addProfileFromLink(
     String link, {
     String? label,
     String ageSecretKey = '',
   }) async {
-    _showProfiles();
-    final profile = await globalState.loadingRun(
-      tag: LoadingTag.profiles,
-      () => link.isShareLink
-          ? _fromShareLinks(Profile.normal(label: label), [link])
-          : _withAgeSecretKey(
-              Profile.normal(
-                label: label,
-                url: link,
-              ).copyWith(ageSecretKey: ageSecretKey),
-              _download,
-            ),
-      title: currentAppLocalizations.addProfile,
-    );
-    if (profile != null) {
-      putProfile(profile);
-    }
+    _notifyExternalImportBlocked();
   }
 
-  /// Ids are taken up front so the list keeps the order of [links]; the share
-  /// links among them make up one profile, in the place of the first.
   Future<void> addProfilesFromLinks(List<String> links) async {
-    _showProfiles();
-    final shareLinks = [
-      for (final link in links)
-        if (link.isShareLink) link,
-    ];
-    await globalState.batchRun(
-      [
-        for (final link in links)
-          if (!link.isShareLink)
-            (profile: Profile.normal(url: link), shareLinks: const <String>[])
-          else if (link == shareLinks.first)
-            (profile: Profile.normal(), shareLinks: shareLinks),
-      ],
-      (item) async => putProfile(
-        await (item.shareLinks.isEmpty
-            ? _download(item.profile)
-            : _fromShareLinks(item.profile, item.shareLinks)),
-      ),
-      label: (item) => item.shareLinks.firstOrNull ?? item.profile.url,
-      concurrency: maxConcurrentImports,
-      tag: LoadingTag.profiles,
-    );
-  }
-
-  Future<Profile> _download(Profile profile) {
-    return profile.update(
-      validate: (path, key) => _core.validateProfile(path, key),
-    );
-  }
-
-  Future<Profile> _withAgeSecretKey(
-    Profile profile,
-    Future<Profile> Function(Profile profile) save,
-  ) async {
-    try {
-      return await save(profile);
-    } on AgeSecretKeyRequiredException {
-      final key = (await dialogs.showAgeSecretKeyInput())?.trim();
-      if (key == null || key.isEmpty) {
-        rethrow;
-      }
-      return save(profile.copyWith(ageSecretKey: key));
-    }
-  }
-
-  Future<Profile> _fromShareLinks(Profile profile, List<String> links) async {
-    final appLocalizations = currentAppLocalizations;
-    final decoded = await _core.decodeShareLinks(links);
-    final taken = {...reservedCustomProxyNames};
-    final proxies = <Map<String, dynamic>>[];
-    for (final (index, definitions) in decoded.indexed) {
-      if (definitions.isEmpty) {
-        throw MessageException(
-          links.length == 1
-              ? appLocalizations.shareLinksInvalid
-              : appLocalizations.shareLinkUnreadable(links[index]),
-        );
-      }
-      for (final definition in definitions) {
-        final name = freeProxyName(linkProxyName(definition), taken);
-        proxies.add({...definition, 'name': name});
-      }
-    }
-    final first = proxies.first['name'] as String;
-    final label = proxies.length == 1
-        ? first
-        : appLocalizations.proxiesProfileLabel(first, proxies.length);
-    final config = await encodeYamlTask({'proxies': proxies});
-    return profile
-        .copyWith(label: profile.label.takeFirstValid([label]))
-        .saveFile(
-          utf8.encode(config),
-          validate: (path, _) => _core.validateConfig(path),
-        );
+    _notifyExternalImportBlocked();
   }
 
   Future<void> addProfileFormQrCode() async {
-    final url = await globalState.safeRun(picker.pickerConfigQRCode);
-    if (url == null) return;
-    unawaited(addProfileFromLink(url));
+    _notifyExternalImportBlocked();
   }
 
   Future<void> clearEffect(int profileId) async {

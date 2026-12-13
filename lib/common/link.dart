@@ -95,11 +95,7 @@ class LinkManager {
     if (!protocolSchemes.contains(uri.scheme)) {
       return;
     }
-    commonPrint.log('onAppLink: $uri');
-    final url = _installConfigUrl(uri);
-    if (url != null) {
-      installConfigCallBack(url);
-    }
+    commonPrint.log('blocked external app link: $uri');
   }
 
   void destroy() {

@@ -3,19 +3,15 @@ import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/v2board/v2board.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
-import 'package:fl_clash/views/profiles/custom/custom.dart';
-import 'package:fl_clash/views/profiles/extend/extend.dart';
 import 'package:fl_clash/widgets/widgets.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'add.dart';
-import 'edit.dart';
 import 'preview.dart';
 
 double get _profileItemHeight {
@@ -44,25 +40,34 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
       return;
     }
     _isUpdating = true;
-    final appLocalizations = context.appLocalizations;
-    final profilesAction = ref.read(profilesActionProvider.notifier);
-    final List<UpdatingMessage> messages = [];
-    final updateProfiles = profiles.map<Future>((profile) async {
-      if (profile.type != ProfileType.url) return;
-      try {
-        await profilesAction.updateProfile(profile, showLoading: true);
-      } catch (e) {
-        messages.add(
-          UpdatingMessage(
-            label: profile.realLabel,
-            message: userFacingErrorMessage(e, appLocalizations),
-          ),
-        );
+    try {
+      if (ref.read(v2boardAccountProvider).isLoggedIn) {
+        await ref
+            .read(v2boardAccountProvider.notifier)
+            .refreshAccount(syncSubscription: true, silent: false);
+        return;
       }
-    });
-    await Future.wait(updateProfiles);
-    dialogs.showFailures(messages);
-    _isUpdating = false;
+      final appLocalizations = context.appLocalizations;
+      final profilesAction = ref.read(profilesActionProvider.notifier);
+      final List<UpdatingMessage> messages = [];
+      final updateProfiles = profiles.map<Future>((profile) async {
+        if (profile.type != ProfileType.url) return;
+        try {
+          await profilesAction.updateProfile(profile, showLoading: true);
+        } catch (e) {
+          messages.add(
+            UpdatingMessage(
+              label: profile.realLabel,
+              message: userFacingErrorMessage(e, appLocalizations),
+            ),
+          );
+        }
+      });
+      await Future.wait(updateProfiles);
+      dialogs.showFailures(messages);
+    } finally {
+      _isUpdating = false;
+    }
   }
 
   List<IconButtonData> _buildActions(List<Profile> profiles) {
@@ -74,18 +79,6 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
                 _updateProfiles(profiles);
               },
               tooltip: context.appLocalizations.update,
-            ),
-            IconButtonData(
-              glyph: AppGlyphs.sort,
-              onPressed: () {
-                showNestedSheet(
-                  context,
-                  builder: (_) {
-                    return ReorderableProfilesSheet(profiles: profiles);
-                  },
-                );
-              },
-              tooltip: context.appLocalizations.profilesSort,
             ),
           ]
         : [];
@@ -104,30 +97,21 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
           isLoading: isLoading,
           title: appLocalizations.profiles,
           iconActions: picker ? const [] : _buildActions(state.profiles),
-          actions: state.profiles.isEmpty || picker
-              ? null
-              : [
-                  AddProfileMenu(
-                    builder: (open) => IconButton(
-                      tooltip: appLocalizations.addProfile,
-                      onPressed: open,
-                      icon: const GlyphIcon(AppGlyphs.addCircle),
-                    ),
-                  ),
-                ],
           body: NullStatusSwitcher(
             isEmpty: state.profiles.isEmpty,
             nullStatus: NullStatus(
-              label: appLocalizations.nullTip(appLocalizations.profiles),
-              description: appLocalizations.nullProfileDesc,
+              label: '未同步夜行订阅',
+              description: '请先在夜行账号中心登录并同步您的专属订阅配置。',
               illustration: NullStatusIllustration.profile,
-              action: AddProfileMenu(
-                builder: (open) => TonalButton(
-                  size: TonalButtonSize.bar,
-                  glyph: AppGlyphs.addCircle,
-                  label: appLocalizations.addProfile,
-                  onPressed: open,
-                ),
+              action: TonalButton(
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.account,
+                label: '前往夜行账号',
+                onPressed: () {
+                  ref
+                      .read(currentPageLabelProvider.notifier)
+                      .toPage(PageLabel.account);
+                },
               ),
             ),
             child: _ProfilesGrid(
@@ -310,29 +294,6 @@ class ProfileItem extends ConsumerWidget {
     required this.onChanged,
   });
 
-  Future<void> _handleDeleteProfile(BuildContext context, WidgetRef ref) async {
-    final profilesAction = ref.read(profilesActionProvider.notifier);
-    final appLocalizations = context.appLocalizations;
-    final users = await profilesAction.providerUsers(profile);
-    final res = await dialogs.showMessage(
-      title: appLocalizations.tip,
-      message: TextSpan(
-        text: users.isEmpty
-            ? appLocalizations.deleteTip(appLocalizations.profile)
-            : appLocalizations.providerInUse(
-                profile.realLabel,
-                users.map((item) => item.realLabel).join(', '),
-              ),
-      ),
-      destructive: true,
-      confirmText: appLocalizations.delete,
-    );
-    if (res != true) {
-      return;
-    }
-    await profilesAction.deleteProfile(profile.id);
-  }
-
   Future<void> _handlePreview(BuildContext context) async {
     unawaited(
       pushNestedPage<void>(context, PreviewProfileView(profile: profile)),
@@ -340,19 +301,18 @@ class ProfileItem extends ConsumerWidget {
   }
 
   Future updateProfile(WidgetRef ref) async {
+    if (ref.read(v2boardAccountProvider).isLoggedIn) {
+      await ref
+          .read(v2boardAccountProvider.notifier)
+          .refreshAccount(syncSubscription: true, silent: false);
+      return;
+    }
     if (profile.type != ProfileType.url) return;
     await globalState.loadingRun(() async {
       await ref
           .read(profilesActionProvider.notifier)
           .updateProfile(profile, showLoading: true);
     }, tag: LoadingTag.profiles);
-  }
-
-  void _handleShowEditExtendPage(BuildContext context) {
-    showNestedExtend(
-      context,
-      builder: (context) => EditProfileView(profile: profile),
-    );
   }
 
   SubscriptionInfo? get _subscriptionInfo =>
@@ -390,84 +350,10 @@ class ProfileItem extends ConsumerWidget {
     );
   }
 
-  Future<void> _handleCopyLink(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: profile.url));
-    if (context.mounted) {
-      dialogs.showBanner(
-        context.appLocalizations.copySuccess,
-        level: BannerLevel.success,
-      );
-    }
-  }
-
-  Future<void> _handleExportFile(BuildContext context) async {
-    final appLocalizations = context.appLocalizations;
-    final res = await globalState.safeRun<bool>(() async {
-      final mFile = await profile.file;
-      final value = await picker.saveFile(
-        profile.exportFileName,
-        mFile.readAsBytesSync(),
-      );
-      if (value == null) return false;
-      return true;
-    }, title: appLocalizations.tip);
-    if (res == true && context.mounted) {
-      dialogs.showBanner(
-        appLocalizations.exportSuccess,
-        level: BannerLevel.success,
-      );
-    }
-  }
-
-  void _handlePushGenProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, ExtendView(profileId: id));
-  }
-
-  void _handlePushCustomProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, CustomProfileView(profileId: id));
-  }
-
-  void _handleEdit(BuildContext context) {
-    if (profile.type == ProfileType.custom) {
-      _handlePushCustomProfilePage(context, profile.id);
-    } else {
-      _handleShowEditExtendPage(context);
-    }
-  }
-
   List<PopupMenuItem> _menuItems(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
     final isUrl = profile.type == ProfileType.url;
-    final isCustom = profile.type == ProfileType.custom;
     return [
-      PopupMenuItem(
-        glyph: AppGlyphs.edit,
-        label: appLocalizations.edit,
-        onPressed: () => _handleEdit(context),
-      ),
-      if (isCustom) ...[
-        PopupMenuItem(
-          glyph: AppGlyphs.textShort,
-          label: appLocalizations.rename,
-          onPressed: () {
-            renameProfile(context, ref, profile);
-          },
-        ),
-        PopupMenuItem(
-          glyph: AppGlyphs.eye,
-          label: appLocalizations.runtimeConfig,
-          onPressed: () {
-            _handlePreview(context);
-          },
-        ),
-      ] else
-        PopupMenuItem(
-          glyph: AppGlyphs.puzzle,
-          label: appLocalizations.extend,
-          onPressed: () {
-            _handlePushGenProfilePage(context, profile.id);
-          },
-        ),
       if (isUrl)
         PopupMenuItem(
           glyph: AppGlyphs.sync,
@@ -476,53 +362,11 @@ class ProfileItem extends ConsumerWidget {
             updateProfile(ref);
           },
         ),
-      if (!isCustom)
-        PopupMenuItem(
-          glyph: AppGlyphs.moreCircle,
-          label: appLocalizations.more,
-          subItems: [
-            PopupMenuItem(
-              glyph: AppGlyphs.eye,
-              label: appLocalizations.runtimeConfig,
-              onPressed: () {
-                _handlePreview(context);
-              },
-            ),
-            if (isUrl)
-              PopupMenuItem(
-                glyph: AppGlyphs.copy,
-                label: appLocalizations.copyLink,
-                onPressed: () {
-                  _handleCopyLink(context);
-                },
-              ),
-            if (isUrl)
-              PopupMenuItem(
-                glyph: AppGlyphs.qrCode,
-                label: appLocalizations.qrcode,
-                onPressed: () {
-                  dialogs.showQrCode(
-                    title: profile.realLabel,
-                    data: profile.url,
-                    message: appLocalizations.shareQrcodeTip,
-                  );
-                },
-              ),
-            PopupMenuItem(
-              glyph: AppGlyphs.export,
-              label: appLocalizations.exportFile,
-              onPressed: () {
-                _handleExportFile(context);
-              },
-            ),
-          ],
-        ),
       PopupMenuItem(
-        danger: true,
-        glyph: AppGlyphs.delete,
-        label: appLocalizations.delete,
+        glyph: AppGlyphs.eye,
+        label: appLocalizations.runtimeConfig,
         onPressed: () {
-          _handleDeleteProfile(context, ref);
+          _handlePreview(context);
         },
       ),
     ];

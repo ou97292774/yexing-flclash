@@ -5,6 +5,7 @@ import 'package:fl_clash/bootstrap.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/v2board/v2board.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
 import 'package:fl_clash/manager/manager.dart';
@@ -85,36 +86,23 @@ class ApplicationState extends ConsumerState<Application> {
 
   void _initLink() {
     linkManager.initAppLinksListen((url) async {
-      unawaited(window?.show());
-      final message = currentAppLocalizations.createProfileFromUrlTip(url);
-      final parts = message.split(url);
-      final res = await dialogs.showMessage(
-        title: currentAppLocalizations.addProfile,
-        message: TextSpan(
-          children: [
-            TextSpan(text: parts.first),
-            TextSpan(
-              text: url,
-              style: TextStyle(
-                color: context.colorScheme.primary,
-                decoration: TextDecoration.underline,
-                decorationColor: context.colorScheme.primary,
-              ),
-            ),
-            if (parts.length > 1) TextSpan(text: parts.last),
-          ],
-        ),
+      commonPrint.log(
+        'blocked external clash link import: $url',
+        logLevel: LogLevel.warning,
       );
-      if (res != true) return;
-      unawaited(
-        ref.read(profilesActionProvider.notifier).addProfileFromLink(url),
-      );
+      dialogs.showBanner('已锁定仅使用夜行账号订阅，禁止外部链接导入', level: BannerLevel.warning);
     });
   }
 
   void _autoUpdateProfilesTask() {
     _autoUpdateProfilesTaskTimer = Timer(const Duration(minutes: 20), () async {
-      await ref.read(profilesActionProvider.notifier).autoUpdateProfiles();
+      if (ref.read(v2boardAccountProvider).isLoggedIn) {
+        await ref
+            .read(v2boardAccountProvider.notifier)
+            .refreshAccount(syncSubscription: true, silent: true);
+      } else {
+        await ref.read(profilesActionProvider.notifier).autoUpdateProfiles();
+      }
       await ref.read(resourcesActionProvider.notifier).autoUpdate();
       await ref.read(mitmModulesActionProvider.notifier).autoUpdate();
       if (!mounted) {

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/v2board/v2board.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -43,10 +44,10 @@ int _daysLeft(DateTime expiry) =>
 String _expiryText(BuildContext context, DateTime expiry) =>
     context.appLocalizations.profileExpiresIn(expiry.show, _daysLeft(expiry));
 
-void _openProfile(BuildContext context, Profile? profile) {
+void _openProfile(BuildContext context, WidgetRef ref, Profile? profile) {
   switch (profile) {
     case null:
-      showProfilesSheet(context);
+      ref.read(currentPageLabelProvider.notifier).toPage(PageLabel.account);
     case Profile(type: ProfileType.custom, :final id):
       showCustomProfileSheet(context, id);
     case _:
@@ -115,7 +116,7 @@ class ProfilesCard extends ConsumerWidget {
       children: [
         Flexible(
           child: EmojiText(
-            profile?.realLabel ?? appLocalizations.addProfile,
+            profile?.realLabel ?? '请登录夜行账号',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: name.of(context, emphasized: true),
@@ -135,7 +136,7 @@ class ProfilesCard extends ConsumerWidget {
     return DashboardCard(
       semanticLabel: appLocalizations.profile,
       onTap: mobile || profile == null
-          ? () => _openProfile(context, profile)
+          ? () => _openProfile(context, ref, profile)
           : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -160,7 +161,7 @@ class ProfilesCard extends ConsumerWidget {
                         tooltip: appLocalizations.details(
                           appLocalizations.profile,
                         ),
-                        onPressed: () => _openProfile(context, profile),
+                        onPressed: () => _openProfile(context, ref, profile),
                       ),
                     ],
                   ),
@@ -236,7 +237,15 @@ class _SyncButton extends ConsumerWidget {
     return DashboardIconButton(
       glyph: AppGlyphs.sync,
       tooltip: context.appLocalizations.update,
-      onPressed: () => syncProfile(ref, profile),
+      onPressed: () {
+        if (ref.read(v2boardAccountProvider).isLoggedIn) {
+          ref
+              .read(v2boardAccountProvider.notifier)
+              .refreshAccount(syncSubscription: true, silent: false);
+        } else {
+          syncProfile(ref, profile);
+        }
+      },
     );
   }
 }
